@@ -39,8 +39,7 @@
       <%= if @current_user.is_guest do %>
         <p class="range">
           Guest names disappear when the cookie does.
-          <.link navigate={~p"/register"}>Create an account</.link>
-          to keep this one.
+          <.link navigate={~p"/register"}>Create an account</.link> to keep this one.
         </p>
       <% end %>
 

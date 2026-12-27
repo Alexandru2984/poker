@@ -28,7 +28,8 @@ Environment=ERL_CRASH_DUMP_SECONDS=0
 
 ExecStartPre=/usr/bin/test -x /opt/micupoker/current/bin/micu_poker
 ExecStartPre=/usr/bin/test -r /opt/micupoker/current/.release-manifest.sha256
-ExecStart=/opt/micupoker/current/bin/micu_poker start
+ExecStart=/usr/local/libexec/erlang-release-start micupoker
+UnsetEnvironment=RELEASE_COOKIE
 
 Restart=on-failure
 RestartSec=5

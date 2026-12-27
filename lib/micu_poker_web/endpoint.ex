@@ -53,7 +53,7 @@ defmodule MicuPokerWeb.Endpoint do
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [:urlencoded, {:multipart, file_length: 512_000}, :json],
     pass: ["*/*"],
     length: 512_000,
     json_decoder: Phoenix.json_library()

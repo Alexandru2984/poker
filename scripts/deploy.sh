@@ -184,6 +184,7 @@ sudo install -o root -g root -m 0644 \
   /etc/systemd/system/micupoker-healthcheck.timer
 unit_installed=true
 sudo nginx -t
+sudo install -o root -g root -m 0755 "$ROOT_DIR/scripts/erlang-release-start" /usr/local/libexec/erlang-release-start
 sudo systemctl daemon-reload
 
 sudo ln -s "$release" "$RELEASE_ROOT/.next-$release_id"

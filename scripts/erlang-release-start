@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case ${1:-} in
+  micupoker) root=/opt/micupoker/current; app=micu_poker ;;
+  evolving-minds) root=/srv/canary/elixir.micutu.com/current; app=evolving_minds ;;
+  *) exit 2 ;;
+esac
+[[ $# == 1 ]] || exit 2
+export ISOLATED_RELEASE_ROOT="$(readlink -f -- "$root")"
+export ISOLATED_RELEASE_APP="$app"
+export RELEASE_PROG="$app"
+launcher="$ISOLATED_RELEASE_ROOT/bin/$app"
+# Preserve the generated release boot and runtime-config logic while allowing
+# OTP to use its protected HOME cookie file instead of a command-line cookie.
+script="$(awk '
+  /^SELF=/{ print "SELF=\"$ISOLATED_RELEASE_ROOT/bin/$ISOLATED_RELEASE_APP\""; next }
+  /^RELEASE_ROOT=/{ print "RELEASE_ROOT=\"$ISOLATED_RELEASE_ROOT\""; root=1; next }
+  /^RELEASE_COOKIE=/{ print "unset RELEASE_COOKIE"; cookie=1; next }
+  /^export RELEASE_COOKIE$/{ next }
+  /--cookie "\$RELEASE_COOKIE"/{
+    sub(/--cookie "\$RELEASE_COOKIE"[[:space:]]*/, "")
+    flags++
+    if ($0 ~ /^[[:space:]]*\\$/) next
+  }
+  { print }
+  END { if (!root || !cookie || flags < 1) exit 2 }
+' "$launcher")"
+if [[ "$script" == *'--cookie "$RELEASE_COOKIE"'* ]]; then exit 2; fi
+/bin/sh -n <<<"$script"
+exec /bin/sh -s -- start <<<"$script"

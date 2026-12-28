@@ -74,6 +74,13 @@ worktree_added=true
   env MIX_ENV=test mix test
   env MIX_ENV=prod mix deps.get --only prod
   env MIX_ENV=prod mix compile --warnings-as-errors
+  # The tailwind package accepts a TLS chain of depth 2 and GitHub sends a longer
+  # one, so its own download fails. Keep the version in step with config.exs.
+  curl -fsSL --max-time 120 -o _build/tailwind-linux-x64 \
+    https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.3/tailwindcss-linux-x64
+  echo '3cea66f5fd87986538701a551c7342c29a0ae3e3139eed57c5bd9151f66dab96  _build/tailwind-linux-x64' |
+    sha256sum --check --quiet
+  chmod 0755 _build/tailwind-linux-x64
   env MIX_ENV=prod mix assets.deploy
   env MIX_ENV=prod mix release --overwrite
   mix hex.audit

@@ -10,14 +10,7 @@ defmodule MicuPokerWeb.ApiController do
 
   def room(conn, %{"id" => id}) do
     with {:ok, room} <- Rooms.fetch_room(id) do
-      # Read-only: never start a table process from a public endpoint.
-      table =
-        case TableSupervisor.lookup_table(room.id) do
-          {:ok, _pid} -> public_table(room.id, current_user_id(conn))
-          :not_found -> nil
-        end
-
-      json(conn, %{room: room_json(room), table: table})
+      json(conn, %{room: room_json(room), table: room_table(room, current_user_id(conn))})
     else
       {:error, :not_found} ->
         conn
@@ -27,6 +20,20 @@ defmodule MicuPokerWeb.ApiController do
   end
 
   def stats(conn, _params), do: json(conn, Rooms.stats())
+
+  # Read-only: never start a table process from a public endpoint.
+  defp room_table(room, viewer_id) do
+    with true <- open_to_spectators?(room),
+         {:ok, _pid} <- TableSupervisor.lookup_table(room.id) do
+      public_table(room.id, viewer_id)
+    else
+      _hidden_or_idle -> nil
+    end
+  end
+
+  # This endpoint has no login, so it cannot tell who entered the room password.
+  # It must not show a table that TableLive and TableChannel would refuse.
+  defp open_to_spectators?(room), do: room.spectator_enabled and not Rooms.protected?(room)
 
   defp public_table(room_id, viewer_id) do
     case TableServer.state(room_id, viewer_id) do

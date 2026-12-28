@@ -34,9 +34,7 @@ defmodule MicuPokerWeb.Plugs.GuestSession do
     if guest_creation_allowed?(conn) do
       case Accounts.create_guest_user() do
         {:ok, user} ->
-          conn
-          |> put_session(:guest_user_id, user.id)
-          |> UserAuth.put_identity(user)
+          UserAuth.start_session(conn, user)
 
         {:error, _changeset} ->
           halt_with_error(conn, "Could not start a guest session.")

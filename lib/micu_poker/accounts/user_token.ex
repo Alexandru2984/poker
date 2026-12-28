@@ -41,16 +41,29 @@ defmodule MicuPoker.Accounts.UserToken do
   end
 
   @doc """
-  Query returning the user for a still-valid session token.
+  Query returning the still-valid session of a cookie token, with its user.
   """
   def verify_session_token_query(token) do
-    hashed = :crypto.hash(:sha256, token)
+    :sha256
+    |> :crypto.hash(token)
+    |> by_token_and_context_query("session")
+    |> active_query()
+  end
+
+  @doc """
+  Query returning a still-valid session by its row id, with its user.
+  """
+  def active_session_query(id) do
+    active_query(from t in UserToken, where: t.id == ^id and t.context == "session")
+  end
+
+  defp active_query(query) do
     cutoff = DateTime.add(DateTime.utc_now(:second), -@session_validity_days, :day)
 
-    from token in by_token_and_context_query(hashed, "session"),
+    from token in query,
       join: user in assoc(token, :user),
       where: token.inserted_at > ^cutoff,
-      select: user
+      preload: [user: user]
   end
 
   def by_token_and_context_query(hashed_token, context) do
@@ -61,6 +74,11 @@ defmodule MicuPoker.Accounts.UserToken do
   Query for every token belonging to `user`, used to sign out everywhere.
   """
   def by_user_query(user), do: from(t in UserToken, where: t.user_id == ^user.id)
+
+  def except_query(query, nil), do: query
+  def except_query(query, id), do: from(t in query, where: t.id != ^id)
+
+  def id_query(query), do: from(t in query, select: t.id)
 
   @doc """
   Query for tokens past their validity window, for periodic cleanup.

@@ -72,8 +72,9 @@ defmodule MicuPokerWeb.AuthFlowTest do
     test "a guest keeps their identity when they register", %{conn: conn} do
       # Visiting an app route establishes the guest session.
       conn = get(conn, ~p"/lobby")
-      guest_id = get_session(conn, :guest_user_id)
-      assert guest_id
+      guest_id = conn.assigns.current_user.id
+      guest_token = get_session(conn, :user_token)
+      assert guest_token
 
       conn =
         conn
@@ -89,6 +90,7 @@ defmodule MicuPokerWeb.AuthFlowTest do
       assert conn.assigns.current_user.id == guest_id
       assert conn.assigns.current_user.username == "WasAGuest"
       assert conn.assigns.current_user.is_guest == false
+      refute Accounts.get_user_by_session_token(guest_token)
     end
   end
 
@@ -138,16 +140,17 @@ defmodule MicuPokerWeb.AuthFlowTest do
 
     test "signing in replaces a pre-login guest session", %{conn: conn} do
       conn = get(conn, ~p"/lobby")
-      assert get_session(conn, :guest_user_id)
+      guest_token = get_session(conn, :user_token)
+      assert guest_token
 
       conn =
         conn
         |> recycle()
         |> post(~p"/login", %{"user" => %{"username" => "Signer", "password" => @password}})
 
-      # Session fixation guard: the old guest id must not survive the sign-in.
-      refute get_session(conn, :guest_user_id)
-      assert get_session(conn, :user_token)
+      # Session fixation guard: the old guest session must not survive the sign-in.
+      refute get_session(conn, :user_token) == guest_token
+      refute Accounts.get_user_by_session_token(guest_token)
     end
 
     test "a return_to path is honoured only when it is a local path", %{conn: conn} do
@@ -211,6 +214,38 @@ defmodule MicuPokerWeb.AuthFlowTest do
     end
   end
 
+  describe "a guest session" do
+    test "ends at sign-out", %{conn: conn} do
+      conn = get(conn, ~p"/lobby")
+      token = get_session(conn, :user_token)
+      guest_id = conn.assigns.current_user.id
+
+      conn = conn |> recycle() |> post(~p"/logout")
+      refute Accounts.get_user_by_session_token(token)
+
+      conn = conn |> recycle() |> get(~p"/lobby")
+      refute conn.assigns.current_user.id == guest_id
+    end
+
+    test "from an older cookie is exchanged for a stored session", %{conn: conn} do
+      {:ok, guest} = Accounts.create_guest_user()
+
+      conn = conn |> Plug.Test.init_test_session(guest_user_id: guest.id) |> get(~p"/lobby")
+
+      assert conn.assigns.current_user.id == guest.id
+      refute get_session(conn, :guest_user_id)
+      assert Accounts.get_user_by_session_token(get_session(conn, :user_token)).id == guest.id
+    end
+
+    test "an older guest cookie does not open an account", %{conn: conn} do
+      {:ok, account} = register_account("NotAGuest")
+
+      conn = conn |> Plug.Test.init_test_session(guest_user_id: account.id) |> get(~p"/lobby")
+
+      refute conn.assigns.current_user.id == account.id
+    end
+  end
+
   describe "an established account session" do
     test "is used instead of creating a guest", %{conn: conn} do
       {:ok, user} = register_account("Persistent")
@@ -221,7 +256,6 @@ defmodule MicuPokerWeb.AuthFlowTest do
       conn = conn |> recycle() |> get(~p"/lobby")
 
       assert conn.assigns.current_user.id == user.id
-      refute get_session(conn, :guest_user_id)
     end
 
     test "a revoked token falls back to a fresh guest", %{conn: conn} do

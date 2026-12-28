@@ -7,12 +7,14 @@ defmodule MicuPokerWeb.ProfileLive do
   @rate_window_ms 60_000
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     user = socket.assigns.current_user
+    current_session = Accounts.get_session_by_token(session["user_token"])
 
     {:ok,
      socket
      |> assign(:page_title, "#{user.username} · Profile & Career")
+     |> assign(:session_id, current_session && current_session.id)
      |> assign(:stats, Stats.player_stats(user.id))
      |> assign(:ledger, Stats.player_ledger_history(user.id, 25))
      |> assign(:name_form, to_form(%{"username" => user.username}, as: :user))
@@ -78,7 +80,12 @@ defmodule MicuPokerWeb.ProfileLive do
             "password_confirmation" => confirmation
           }
 
-          case Accounts.change_password(user, current_password, attrs) do
+          case Accounts.change_password(
+                 user,
+                 current_password,
+                 attrs,
+                 socket.assigns.session_id
+               ) do
             {:ok, updated} ->
               {:noreply,
                socket
@@ -90,7 +97,7 @@ defmodule MicuPokerWeb.ProfileLive do
                    as: :password
                  )
                )
-               |> put_flash(:info, "Password updated.")}
+               |> put_flash(:info, "Password updated. Other devices were signed out.")}
 
             {:error, changeset} ->
               {:noreply,

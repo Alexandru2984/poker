@@ -127,6 +127,41 @@ defmodule MicuPokerWeb.ApiControllerTest do
     refute Jason.encode!(table) =~ "sensitive table talk"
   end
 
+  for {label, attrs} <- [
+        {"password-protected", %{"password" => "table-secret"}},
+        {"closed to spectators", %{"spectator_enabled" => "false"}}
+      ] do
+    test "room API hides the live table when the room is #{label}", %{conn: conn} do
+      {:ok, user_one} = Accounts.create_guest_user()
+      {:ok, user_two} = Accounts.create_guest_user()
+
+      {:ok, room} =
+        Rooms.create_room(
+          Map.merge(
+            %{
+              "name" => "API Hidden Table",
+              "max_players" => "2",
+              "small_blind" => "5",
+              "big_blind" => "10",
+              "starting_chips" => "1000"
+            },
+            unquote(Macro.escape(attrs))
+          ),
+          user_one.id
+        )
+
+      start_supervised!({TableServer, room.id})
+      assert {:ok, _state} = join_connected(room, user_one)
+      assert {:ok, _state} = join_connected(room, user_two)
+      assert length(TableServer.state(room.id, user_one.id).players) == 2
+
+      conn = get(conn, ~p"/api/rooms/#{room.id}")
+
+      assert %{"room" => %{"id" => room_id}, "table" => nil} = json_response(conn, 200)
+      assert room_id == room.id
+    end
+  end
+
   defp join_connected(room, user) do
     assert {:ok, _state} = TableServer.join(room.id, user.id)
     TableServer.connect(room.id, user.id, make_ref())

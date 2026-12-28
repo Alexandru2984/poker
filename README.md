@@ -171,7 +171,9 @@ LiveView uses Phoenix's `/live` socket. The table channel is at `/socket`,
 topic `table:<room_id>`.
 
 Pages carry a signed `<meta name="socket-token">`; the channel client connects
-with `?token=<signed_token>`. A raw `user_id` parameter is rejected — otherwise
+with `?token=<signed_token>`. The token names a stored session, so it stops
+working when that session ends (sign-out, password change, revocation, expiry),
+and sockets that are already open are closed. A raw `user_id` parameter is rejected — otherwise
 anyone could act as anyone. Unknown topics return `room_not_found`, malformed
 payloads return `invalid_payload`, and unknown events return `unknown_event`,
 none of which raise.

@@ -6,7 +6,8 @@ defmodule MicuPokerWeb.TableChannelTest do
 
   test "rejects invalid table topics without raising" do
     {:ok, user} = Accounts.create_guest_user()
-    socket = %Phoenix.Socket{assigns: %{user_id: user.id}}
+    {_token, session} = Accounts.create_session(user)
+    socket = %Phoenix.Socket{assigns: %{user_id: user.id, session_id: session.id}}
 
     assert {:error, %{reason: "room_not_found"}} =
              TableChannel.join("table:not-a-number", %{}, socket)

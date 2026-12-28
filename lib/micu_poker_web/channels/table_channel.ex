@@ -1,6 +1,7 @@
 defmodule MicuPokerWeb.TableChannel do
   use Phoenix.Channel
 
+  alias MicuPoker.Accounts
   alias MicuPoker.RateLimiter
   alias MicuPoker.Rooms
   alias MicuPoker.Poker.{TableServer, TableSupervisor}
@@ -11,6 +12,7 @@ defmodule MicuPokerWeb.TableChannel do
   @impl true
   def join("table:" <> room_id, _payload, socket) do
     with :ok <- allow_join(socket.assigns.user_id),
+         :ok <- active_session(socket.assigns.session_id),
          {:ok, room} <- Rooms.fetch_room(room_id),
          :ok <- authorize_room(room, socket.assigns.user_id),
          {:ok, _pid} <- TableSupervisor.ensure_table(room.id) do
@@ -18,6 +20,7 @@ defmodule MicuPokerWeb.TableChannel do
     else
       {:error, :rate_limited} -> {:error, %{reason: "rate_limited"}}
       {:error, :locked} -> {:error, %{reason: "room_locked"}}
+      {:error, :signed_out} -> {:error, %{reason: "unauthorized"}}
       _error -> {:error, %{reason: "room_not_found"}}
     end
   end
@@ -27,6 +30,12 @@ defmodule MicuPokerWeb.TableChannel do
       {:allow, _} -> :ok
       {:deny, _} -> {:error, :rate_limited}
     end
+  end
+
+  # The session may end between connecting and subscribing to the disconnect
+  # topic. By the time a channel joins, the subscription is in place.
+  defp active_session(session_id) do
+    if Accounts.get_active_session(session_id), do: :ok, else: {:error, :signed_out}
   end
 
   # The socket has no access to the session, so it cannot see the unlock grant a

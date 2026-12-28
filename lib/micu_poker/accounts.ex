@@ -141,9 +141,13 @@ defmodule MicuPoker.Accounts do
   Turns an existing guest into a full account, keeping their id and history.
   """
   def upgrade_guest(%User{is_guest: true} = user, attrs) do
-    user
-    |> User.registration_changeset(normalize_registration(attrs))
-    |> Repo.update()
+    changeset = User.registration_changeset(user, normalize_registration(attrs))
+
+    # Whoever held the guest session must not become the owner of the account.
+    with {:ok, account} <- Repo.update(changeset) do
+      delete_all_session_tokens(account)
+      {:ok, account}
+    end
   end
 
   def upgrade_guest(%User{} = user, _attrs) do
@@ -169,11 +173,25 @@ defmodule MicuPoker.Accounts do
     |> Repo.update()
   end
 
-  def change_password(%User{is_guest: false} = user, current_password, attrs) do
+  @doc """
+  Changes the password and ends every other session of the account.
+
+  `keep_session_id` is the session that made the change.
+  """
+  def change_password(user, current_password, attrs, keep_session_id \\ nil)
+
+  def change_password(%User{is_guest: false} = user, current_password, attrs, keep_session_id) do
     if Password.verify(current_password || "", user.password_hash) do
-      user
-      |> User.registration_changeset(normalize_registration(attrs))
-      |> Repo.update()
+      changeset = User.registration_changeset(user, normalize_registration(attrs))
+
+      with {:ok, updated} <- Repo.update(changeset) do
+        updated
+        |> UserToken.by_user_query()
+        |> UserToken.except_query(keep_session_id)
+        |> revoke_sessions()
+
+        {:ok, updated}
+      end
     else
       {:error,
        user
@@ -185,23 +203,58 @@ defmodule MicuPoker.Accounts do
   ## Session tokens
 
   @doc """
+  Starts a session. Returns the raw token for the cookie and the stored session.
+  """
+  def create_session(%User{} = user) do
+    {token, row} = UserToken.build_session_token(user)
+    session = Repo.insert!(row)
+    {token, %{session | user: user}}
+  end
+
+  @doc """
   Issues a session token and returns the raw value for the cookie.
   """
   def generate_session_token(%User{} = user) do
-    {token, row} = UserToken.build_session_token(user)
-    Repo.insert!(row)
+    {token, _session} = create_session(user)
     token
   end
 
-  def get_user_by_session_token(token) when is_binary(token) do
+  @doc """
+  Returns the active session of a cookie token, with its user, or nil.
+  """
+  def get_session_by_token(token) when is_binary(token) do
     Repo.one(UserToken.verify_session_token_query(token))
   end
 
-  def get_user_by_session_token(_token), do: nil
+  def get_session_by_token(_token), do: nil
+
+  @doc """
+  Returns the active session with this id, with its user, or nil.
+  """
+  def get_active_session(id) when is_integer(id) do
+    Repo.one(UserToken.active_session_query(id))
+  end
+
+  def get_active_session(_id), do: nil
+
+  def get_user_by_session_token(token) do
+    case get_session_by_token(token) do
+      nil -> nil
+      session -> session.user
+    end
+  end
+
+  @doc """
+  The id shared by all sockets of one session. Ending the session closes them.
+  """
+  def session_topic(session_id), do: "user_session:#{session_id}"
 
   def delete_session_token(token) when is_binary(token) do
-    hashed = :crypto.hash(:sha256, token)
-    Repo.delete_all(UserToken.by_token_and_context_query(hashed, "session"))
+    :sha256
+    |> :crypto.hash(token)
+    |> UserToken.by_token_and_context_query("session")
+    |> revoke_sessions()
+
     :ok
   end
 
@@ -211,13 +264,23 @@ defmodule MicuPoker.Accounts do
   Signs the user out of every device, e.g. after a password change.
   """
   def delete_all_session_tokens(%User{} = user) do
-    Repo.delete_all(UserToken.by_user_query(user))
+    user |> UserToken.by_user_query() |> revoke_sessions()
     :ok
   end
 
   def delete_expired_tokens do
-    {count, _} = Repo.delete_all(UserToken.expired_query())
-    {:ok, count}
+    {:ok, revoke_sessions(UserToken.expired_query())}
+  end
+
+  # The only place that deletes sessions, so no socket outlives its session.
+  defp revoke_sessions(query) do
+    {count, ids} = query |> UserToken.id_query() |> Repo.delete_all()
+
+    for id <- ids do
+      MicuPokerWeb.Endpoint.broadcast(session_topic(id), "disconnect", %{})
+    end
+
+    count
   end
 
   def touch_last_login(%User{} = user) do

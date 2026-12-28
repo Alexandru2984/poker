@@ -103,7 +103,7 @@ defmodule MicuPokerWeb.RoomAccessTest do
 
       {:ok, socket} =
         Phoenix.ChannelTest.connect(MicuPokerWeb.UserSocket, %{},
-          connect_info: %{session: %{"guest_user_id" => outsider.id}}
+          connect_info: %{session: %{"user_token" => Accounts.generate_session_token(outsider)}}
         )
 
       assert {:error, %{reason: "room_locked"}} =
@@ -119,7 +119,7 @@ defmodule MicuPokerWeb.RoomAccessTest do
 
       {:ok, socket} =
         Phoenix.ChannelTest.connect(MicuPokerWeb.UserSocket, %{},
-          connect_info: %{session: %{"guest_user_id" => player.id}}
+          connect_info: %{session: %{"user_token" => Accounts.generate_session_token(player)}}
         )
 
       assert {:ok, _reply, _channel} =
@@ -131,7 +131,7 @@ defmodule MicuPokerWeb.RoomAccessTest do
 
       {:ok, socket} =
         Phoenix.ChannelTest.connect(MicuPokerWeb.UserSocket, %{},
-          connect_info: %{session: %{"guest_user_id" => host.id}}
+          connect_info: %{session: %{"user_token" => Accounts.generate_session_token(host)}}
         )
 
       assert {:ok, _reply, _channel} =

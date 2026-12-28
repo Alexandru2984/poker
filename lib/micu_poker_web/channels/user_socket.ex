@@ -2,12 +2,13 @@ defmodule MicuPokerWeb.UserSocket do
   use Phoenix.Socket
 
   alias MicuPoker.Accounts
+  alias MicuPoker.Accounts.UserToken
   alias MicuPoker.RateLimiter
   alias MicuPokerWeb.Plugs.RemoteIp
 
   channel "table:*", MicuPokerWeb.TableChannel
 
-  @socket_salt "user socket"
+  @socket_salt "user session socket"
   @token_max_age 86_400
 
   @connect_limit 60
@@ -15,9 +16,12 @@ defmodule MicuPokerWeb.UserSocket do
 
   @doc """
   Signs the short-lived token embedded in `<meta name="socket-token">`.
+
+  It names a stored session, not a user, so it stops working as soon as that
+  session ends: sign-out, password change, revocation or expiry.
   """
-  def sign_token(user_id) do
-    Phoenix.Token.sign(MicuPokerWeb.Endpoint, @socket_salt, user_id)
+  def sign_token(%UserToken{id: id}) do
+    Phoenix.Token.sign(MicuPokerWeb.Endpoint, @socket_salt, id)
   end
 
   @impl true
@@ -31,39 +35,22 @@ defmodule MicuPokerWeb.UserSocket do
 
   defp authenticate(%{"token" => token}, socket, _connect_info) when is_binary(token) do
     case Phoenix.Token.verify(MicuPokerWeb.Endpoint, @socket_salt, token, max_age: @token_max_age) do
-      {:ok, user_id} -> assign_existing_user(socket, user_id)
+      {:ok, session_id} -> assign_session(socket, Accounts.get_active_session(session_id))
       {:error, _reason} -> :error
     end
   end
 
   defp authenticate(_params, socket, %{session: session}) when is_map(session) do
     token = session["user_token"] || session[:user_token]
-    guest_id = session["guest_user_id"] || session[:guest_user_id]
-
-    cond do
-      is_binary(token) ->
-        case Accounts.get_user_by_session_token(token) do
-          nil -> assign_existing_user(socket, guest_id)
-          user -> {:ok, assign(socket, :user_id, user.id)}
-        end
-
-      not is_nil(guest_id) ->
-        assign_existing_user(socket, guest_id)
-
-      true ->
-        :error
-    end
+    assign_session(socket, Accounts.get_session_by_token(token))
   end
 
   defp authenticate(_params, _socket, _connect_info), do: :error
 
-  # A token stays valid for a day, but the user behind it may have been removed
-  # by the guest janitor in the meantime. Reject rather than seat a ghost.
-  defp assign_existing_user(socket, user_id) do
-    case Accounts.get_user(user_id) do
-      nil -> :error
-      user -> {:ok, assign(socket, :user_id, user.id)}
-    end
+  defp assign_session(_socket, nil), do: :error
+
+  defp assign_session(socket, session) do
+    {:ok, socket |> assign(:user_id, session.user_id) |> assign(:session_id, session.id)}
   end
 
   defp connect_allowed?(connect_info) do
@@ -73,5 +60,5 @@ defmodule MicuPokerWeb.UserSocket do
   end
 
   @impl true
-  def id(socket), do: "user_socket:#{socket.assigns.user_id}"
+  def id(socket), do: Accounts.session_topic(socket.assigns.session_id)
 end

@@ -641,7 +641,9 @@ defmodule MicuPoker.Poker.TableServer do
         if existing do
           state.players
           |> Enum.map(fn p ->
-            if p.user_id == user_id, do: %{p | seat_number: room_player.seat_number}, else: p
+            if p.user_id == user_id,
+              do: %{p | seat_number: room_player.seat_number, leaving: false},
+              else: p
           end)
           |> Enum.sort_by(& &1.seat_number)
         else
@@ -1230,7 +1232,7 @@ defmodule MicuPoker.Poker.TableServer do
   end
 
   defp player_at_seat(state, seat_number) do
-    case Enum.find(state.players, &(&1.seat_number == seat_number)) do
+    case Enum.find(state.players, &(&1.seat_number == seat_number and not &1.leaving)) do
       nil -> {:error, :not_seated}
       player -> {:ok, player}
     end
@@ -1776,6 +1778,14 @@ defmodule MicuPoker.Poker.TableServer do
 
   defp merge_seated_players(current_players, seated_players) do
     current_by_user = Map.new(current_players, &{&1.user_id, &1})
+    seated_ids = MapSet.new(seated_players, & &1.user_id)
+
+    # Gone from the table, but their chips are still in the current pot.
+    departed =
+      Enum.filter(current_players, fn player ->
+        player.leaving and chips_in_pot?(player) and
+          not MapSet.member?(seated_ids, player.user_id)
+      end)
 
     seated_players
     |> Enum.map(fn seated ->
@@ -1784,13 +1794,15 @@ defmodule MicuPoker.Poker.TableServer do
           %{
             current
             | username: seated.username,
-              seat_number: seated.seat_number
+              seat_number: seated.seat_number,
+              leaving: false
           }
 
         :error ->
           seated
       end
     end)
+    |> Enum.concat(departed)
     |> Enum.sort_by(& &1.seat_number)
   end
 
@@ -1867,7 +1879,7 @@ defmodule MicuPoker.Poker.TableServer do
         Rooms.leave_room(state.room_id, user_id)
 
         state
-        |> remove_player(user_id)
+        |> release_seat(player)
         |> add_log("#{player.username} was removed after disconnect grace expired.")
         |> maybe_start_hand()
     end
@@ -1926,9 +1938,9 @@ defmodule MicuPoker.Poker.TableServer do
         |> add_log(message)
         |> settle_or_advance()
 
-      _player ->
+      player ->
         state
-        |> remove_player(user_id)
+        |> release_seat(player)
         |> add_log(message)
         |> maybe_start_hand()
     end
@@ -1965,9 +1977,18 @@ defmodule MicuPoker.Poker.TableServer do
     end
   end
 
-  defp remove_player(state, user_id) do
-    %{state | players: Enum.reject(state.players, &(&1.user_id == user_id))}
+  # Side pots are built from what each player put in, so somebody who folded and
+  # then left stays in the list, marked as leaving, until the hand is settled.
+  # Dropping them earlier would take their chips out of the pot.
+  defp release_seat(state, player) do
+    if chips_in_pot?(player) do
+      update_player(state, player.user_id, &%{&1 | connected: false, leaving: true})
+    else
+      %{state | players: Enum.reject(state.players, &(&1.user_id == player.user_id))}
+    end
   end
+
+  defp chips_in_pot?(player), do: contribution_of(player) > 0
 
   defp normalize_action(action) when is_atom(action), do: action
 

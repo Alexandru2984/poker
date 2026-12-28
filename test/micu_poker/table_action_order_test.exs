@@ -9,9 +9,13 @@ defmodule MicuPoker.Poker.TableActionOrderTest do
 
   use MicuPoker.DataCase
 
+  import Ecto.Query
+
   alias MicuPoker.Accounts
   alias MicuPoker.Poker.TableServer
+  alias MicuPoker.Repo
   alias MicuPoker.Rooms
+  alias MicuPoker.Rooms.{ChipLedger, Hand}
 
   setup do
     # Hands are played back to back here with no human delay, so the per-player
@@ -269,5 +273,97 @@ defmodule MicuPoker.Poker.TableActionOrderTest do
   defp table_chips(room, users) do
     state = view(room, hd(users))
     Enum.sum(Enum.map(state.players, & &1.stack)) + state.pot
+  end
+
+  describe "chips of a player who folded and then left" do
+    # Deals a three-handed flop with 10 chips from everyone, folds the first
+    # player, runs `departure` on them and plays the rest all-in to a showdown.
+    defp showdown_after_departure(room, users, departure) do
+      seat_all(room, users)
+      finish_hand_by_folding(room, users)
+
+      act_in_turn(room, users, [:call])
+      act_in_turn(room, users, [:call])
+      act_in_turn(room, users, [:check])
+      assert %{stage: :flop, pot: 30} = view(room, hd(users))
+
+      folded = act_in_turn(room, users, [:fold])
+      departure.(folded)
+      others = Enum.reject(users, &(&1.id == folded.id))
+
+      put_env("NEXT_HAND_DELAY_MS", "60000")
+      act_in_turn(room, others, [:all_in])
+      act_in_turn(room, others, [:call, :all_in])
+      assert view(room, hd(others)).stage == :showdown
+
+      hand =
+        Hand
+        |> where([h], h.room_id == ^room.id and not is_nil(h.ended_at))
+        |> order_by(desc: :hand_number)
+        |> limit(1)
+        |> Repo.one!()
+
+      paid = hand.winner_summary["winners"] |> Enum.map(& &1["amount"]) |> Enum.sum()
+
+      deltas =
+        ChipLedger
+        |> where([entry], entry.hand_id == ^hand.id)
+        |> Repo.all()
+        |> Map.new(&{&1.user_id, &1.delta})
+
+      %{folded: folded, others: others, pot: hand.pot_total, paid: paid, deltas: deltas}
+    end
+
+    defp assert_pot_fully_paid(result) do
+      assert result.paid == result.pot
+      assert result.deltas[result.folded.id] == -10
+      assert result.deltas |> Map.values() |> Enum.sum() == 0
+    end
+
+    test "stay in the pot when they leave the table", %{room: room, users: users} do
+      room
+      |> showdown_after_departure(users, &TableServer.leave(room.id, &1.id))
+      |> assert_pot_fully_paid()
+    end
+
+    test "stay in the pot when their reconnect time runs out", %{room: room, users: users} do
+      result =
+        showdown_after_departure(room, users, fn folded ->
+          put_env("DISCONNECT_GRACE_SECONDS", "0")
+          TableServer.disconnect(room.id, folded.id)
+          Process.sleep(30)
+          refute Rooms.seated?(room.id, folded.id)
+        end)
+
+      assert_pot_fully_paid(result)
+    end
+
+    test "stay in the pot when somebody else takes the free seat", %{room: room, users: users} do
+      {:ok, newcomer} = Accounts.create_guest_user()
+
+      result =
+        showdown_after_departure(room, users, fn folded ->
+          TableServer.leave(room.id, folded.id)
+          assert {:ok, _} = TableServer.join(room.id, newcomer.id)
+        end)
+
+      assert_pot_fully_paid(result)
+      assert own_player(view(room, newcomer)).stack == room.starting_chips
+      assert Map.get(result.deltas, newcomer.id, 0) == 0
+    end
+
+    test "are not returned to them when they sit down again during the hand", %{
+      room: room,
+      users: users
+    } do
+      result =
+        showdown_after_departure(room, users, fn folded ->
+          TableServer.leave(room.id, folded.id)
+          assert {:ok, _} = TableServer.join(room.id, folded.id)
+        end)
+
+      assert_pot_fully_paid(result)
+      assert own_player(view(room, result.folded)).stack == 990
+    end
   end
 end

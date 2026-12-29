@@ -11,7 +11,7 @@ defmodule MicuPoker.Poker.Pot do
       |> Enum.filter(&(&1.in_hand && !&1.folded))
       |> Map.new(fn player -> {player.user_id, HandEvaluator.evaluate(board ++ player.cards)} end)
 
-    pots = side_pots(players)
+    pots = players |> side_pots() |> merge_dead_pots(ranked)
 
     awards =
       Enum.flat_map(pots, fn pot ->
@@ -83,5 +83,24 @@ defmodule MicuPoker.Poker.Pot do
       end)
 
     Enum.reject(pots, &(&1.amount <= 0))
+  end
+
+  # A side pot can lose all its players: one bets and leaves the table, and the last one to act
+  # then folds, while shorter stacks are all-in. Nobody can win that pot, so its chips join the
+  # largest pot below it that somebody can still win.
+  defp merge_dead_pots(pots, ranked) do
+    pots
+    |> Enum.reduce([], fn pot, merged ->
+      case merged do
+        [below | rest] ->
+          if Enum.any?(pot.eligible, &Map.has_key?(ranked, &1.user_id)),
+            do: [pot | merged],
+            else: [%{below | amount: below.amount + pot.amount} | rest]
+
+        [] ->
+          [pot]
+      end
+    end)
+    |> Enum.reverse()
   end
 end

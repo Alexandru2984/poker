@@ -366,4 +366,82 @@ defmodule MicuPoker.Poker.TableActionOrderTest do
       assert own_player(view(room, result.folded)).stack == 990
     end
   end
+
+  test "a side pot is paid out after both of its players gave up" do
+    users =
+      for _ <- 1..4 do
+        {:ok, user} = Accounts.create_guest_user()
+        user
+      end
+
+    host = hd(users)
+
+    {:ok, room} =
+      Rooms.create_room(
+        %{
+          "name" => "Side Pot Table",
+          "max_players" => "4",
+          "small_blind" => "5",
+          "big_blind" => "10",
+          "starting_chips" => "1000"
+        },
+        host.id
+      )
+
+    start_supervised!({TableServer, room.id}, id: :side_pot_table)
+
+    for user <- users do
+      assert {:ok, _} = TableServer.join(room.id, user.id)
+      assert {:ok, _} = TableServer.connect(room.id, user.id, make_ref())
+    end
+
+    finish_hand_by_folding(room, users)
+
+    # A stack can change once its player has folded, so two of them have 100 chips in the next hand.
+    short =
+      for _ <- 1..2 do
+        user = act_in_turn(room, users, [:fold])
+        assert {:ok, _} = TableServer.dealer_set_stack(room.id, host.id, seat_of(room, user), 100)
+        user
+      end
+
+    finish_hand_by_folding(room, users)
+    put_env("NEXT_HAND_DELAY_MS", "60000")
+    play_street(room, users, short, 0)
+    assert %{stage: :flop, pot: 400} = view(room, host)
+    play_street(room, users, short, 200)
+    assert %{stage: :turn, pot: 800} = view(room, host)
+
+    leaver = act_in_turn(room, users, [:bet], 100)
+    assert :ok = TableServer.leave(room.id, leaver.id)
+    act_in_turn(room, users -- [leaver], [:fold])
+
+    hand =
+      Hand
+      |> where([h], h.room_id == ^room.id and not is_nil(h.ended_at))
+      |> order_by(desc: :hand_number)
+      |> limit(1)
+      |> Repo.one!()
+
+    winners = hand.winner_summary["winners"]
+    assert hand.pot_total == 800
+    assert winners |> Enum.map(& &1["amount"]) |> Enum.sum() == 800
+  end
+
+  # The short stacks move all-in, the others bet the amount or match what is owed.
+  defp play_street(room, users, short, amount) do
+    stage = view(room, hd(users)).stage
+
+    Enum.reduce_while(1..8, nil, fn _attempt, _acc ->
+      if view(room, hd(users)).stage == stage do
+        if user_on_turn(room, users) in short,
+          do: act_in_turn(room, users, [:all_in]),
+          else: act_in_turn(room, users, [:call, :bet, :check], amount)
+
+        {:cont, nil}
+      else
+        {:halt, nil}
+      end
+    end)
+  end
 end

@@ -211,3 +211,7 @@ curl -fsS http://127.0.0.1:4100/health
 Certbot's nginx plugin cannot parse the global CrowdSec Lua config on this VPS,
 so the certificate was issued with the webroot method and the TLS server block
 was installed by hand. Renewals use webroot; do not switch the plugin.
+
+## License
+
+[MIT](LICENSE).

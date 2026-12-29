@@ -81,4 +81,64 @@ defmodule MicuPoker.Poker.PotTest do
 
     assert Enum.map(settlement.awards, &{&1.user_id, &1.amount}) == [{1, 200}]
   end
+
+  test "chips that only folded players put in go to the best hand still in" do
+    board = [c(2, :hearts), c(7, :diamonds), c(8, :spades), c(9, :clubs), c(13, :diamonds)]
+    winner = player(1, "Winner", 1, [c(14, :hearts), c(14, :clubs)], 50)
+    loser = player(2, "Loser", 2, [c(3, :hearts), c(4, :clubs)], 50)
+    left = %{player(3, "Left", 3, [c(13, :hearts), c(13, :clubs)], 300) | folded: true}
+    folded = %{player(4, "Folded", 4, [c(12, :hearts), c(12, :clubs)], 300) | folded: true}
+
+    settlement = Pot.settle_showdown([winner, loser, left, folded], board)
+
+    assert Enum.map(settlement.awards, &{&1.user_id, &1.amount}) == [{1, 700}]
+    assert Enum.map(settlement.pots, & &1.amount) == [700]
+  end
+
+  test "every showdown pays out exactly what was put in, and only to players still in" do
+    :rand.seed(:exsss, {2026, 12, 29})
+
+    for _ <- 1..2_000 do
+      players = random_players()
+      {board, _} = Enum.split(players.deck, 5)
+      settlement = Pot.settle_showdown(players.list, board)
+      put_in = Map.new(players.list, &{&1.user_id, &1.contribution_total})
+      won = Map.new(settlement.players, &{&1.user_id, &1.stack})
+      live = for p <- players.list, not p.folded, do: p.user_id
+      context = inspect({put_in, live, won})
+
+      assert Enum.sum(Map.values(won)) == Enum.sum(Map.values(put_in)), context
+      assert Enum.all?(won, fn {id, amount} -> amount == 0 or id in live end), context
+
+      # Nobody still in can win more from an opponent still in than they risked themselves.
+      dead = for p <- players.list, p.folded, reduce: 0, do: (sum -> sum + p.contribution_total)
+
+      for id <- live do
+        limit = Enum.sum(for other <- live, do: min(put_in[other], put_in[id]))
+        assert won[id] <= limit + dead, context
+      end
+    end
+  end
+
+  # Few different amounts, so that equal stacks and shared layers are common. At least two players stay in.
+  defp random_players do
+    deck =
+      Enum.shuffle(
+        for rank <- 2..14, suit <- [:hearts, :diamonds, :clubs, :spades], do: c(rank, suit)
+      )
+
+    count = Enum.random(2..9)
+    in_hand = Enum.take_random(1..count, Enum.random(2..count))
+    {hole, deck} = Enum.split(deck, count * 2)
+
+    list =
+      for {cards, id} <- hole |> Enum.chunk_every(2) |> Enum.with_index(1) do
+        %{
+          player(id, "P#{id}", id, cards, Enum.random([1, 7, 10, 33, 50, 100, 101, 300]))
+          | folded: id not in in_hand
+        }
+      end
+
+    %{list: list, deck: deck}
+  end
 end

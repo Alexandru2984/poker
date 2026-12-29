@@ -1,15 +1,17 @@
 import Config
 
-# Configure your database
-#
-# The MIX_TEST_PARTITION environment variable can be used
-# to provide built-in test partitioning in CI environment.
-# Run `mix help test` for more information.
+# `mix test` creates, migrates and writes to this database. DATABASE_URL is not used on purpose: with
+# .env loaded it names the real one. MIX_TEST_PARTITION gives each CI partition its own database.
+test_database_url =
+  System.get_env("TEST_DATABASE_URL") ||
+    "postgresql://postgres:postgres@localhost/micu_poker_test#{System.get_env("MIX_TEST_PARTITION")}"
+
+unless (URI.parse(test_database_url).path || "") =~ "test" do
+  raise "TEST_DATABASE_URL must name a database with \"test\" in its name"
+end
+
 config :micu_poker, MicuPoker.Repo,
-  url:
-    System.get_env("TEST_DATABASE_URL") ||
-      System.get_env("DATABASE_URL") ||
-      "postgresql://postgres:postgres@localhost/micu_poker_test#{System.get_env("MIX_TEST_PARTITION")}",
+  url: test_database_url,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 

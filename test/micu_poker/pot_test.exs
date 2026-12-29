@@ -42,6 +42,29 @@ defmodule MicuPoker.Poker.PotTest do
     assert stacks == %{1 => 150, 2 => 100, 3 => 0}
   end
 
+  test "a pot that does not divide evenly loses no chip" do
+    board = [
+      c(14, :hearts),
+      c(13, :diamonds),
+      c(12, :spades),
+      c(11, :clubs),
+      c(10, :diamonds)
+    ]
+
+    # The board is the best hand of all three, so they share a pot of 100 chips.
+    first = player(1, "First", 2, [c(2, :hearts), c(3, :hearts)], 33)
+    second = player(2, "Second", 5, [c(2, :clubs), c(3, :clubs)], 33)
+    third = player(3, "Third", 7, [c(2, :spades), c(3, :spades)], 33)
+    folded = %{player(4, "Folded", 1, [c(4, :hearts), c(5, :hearts)], 1) | folded: true}
+
+    settlement = Pot.settle_showdown([third, folded, second, first], board)
+
+    stacks = Map.new(settlement.players, &{&1.user_id, &1.stack})
+    assert Enum.sum(Map.values(stacks)) == 100
+    # The odd chip goes to the lowest seat among the winners.
+    assert stacks == %{1 => 34, 2 => 33, 3 => 33, 4 => 0}
+  end
+
   test "folded players fund pots but cannot win them" do
     board = [
       c(2, :hearts),

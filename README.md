@@ -67,7 +67,9 @@ mix test
 mix phx.server
 ```
 
-`mix setup` creates the database and runs migrations. The dev server listens on
+`mix setup` creates the database and runs migrations. `mix test` uses its own
+`micu_poker_test` database, or the one in `TEST_DATABASE_URL`; it never uses
+`DATABASE_URL`. The dev server listens on
 `http://localhost:4000`.
 
 ## Configuration

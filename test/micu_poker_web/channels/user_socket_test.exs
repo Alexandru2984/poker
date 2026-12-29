@@ -56,8 +56,12 @@ defmodule MicuPokerWeb.UserSocketTest do
   end
 
   test "rejects a token that names a user instead of a session", %{user: user} do
-    for salt <- ["user socket", "user session socket"], id <- [user.id, "1", nil, -1] do
-      assert :error = connect(%{"token" => Phoenix.Token.sign(Endpoint, salt, id)})
+    # Tokens of the old format name a user. Only their salt tells them apart: the number can also be a session.
+    assert :error = connect(%{"token" => Phoenix.Token.sign(Endpoint, "user socket", user.id)})
+
+    for id <- ["1", nil, -1] do
+      assert :error =
+               connect(%{"token" => Phoenix.Token.sign(Endpoint, "user session socket", id)})
     end
   end
 

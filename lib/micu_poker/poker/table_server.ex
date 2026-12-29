@@ -6,7 +6,7 @@ defmodule MicuPoker.Poker.TableServer do
   use GenServer
 
   alias MicuPoker.Accounts
-  alias MicuPoker.Poker.{Betting, Bot, Card, Deck, Pot, TableState}
+  alias MicuPoker.Poker.{Betting, Bot, Card, Deck, HandEngine, HandSummary, TableState}
   alias MicuPoker.Rooms
 
   @timeout_tick :turn_timeout
@@ -988,21 +988,21 @@ defmodule MicuPoker.Poker.TableServer do
     amount = min(call_amount(state, player), player.stack)
 
     state
-    |> take_chips(player.user_id, amount)
+    |> HandEngine.take_chips(player.user_id, amount)
     |> add_log("#{player.username} called #{amount}.")
     |> mark_acted(player.user_id)
   end
 
   defp commit_action(state, player, :bet, amount) do
     state
-    |> take_chips(player.user_id, amount)
+    |> HandEngine.take_chips(player.user_id, amount)
     |> Betting.bet(player.user_id, amount)
     |> add_log("#{player.username} bet #{amount}.")
   end
 
   defp commit_action(state, player, :raise, amount) do
     state
-    |> take_chips(player.user_id, amount - player.bet)
+    |> HandEngine.take_chips(player.user_id, amount - player.bet)
     |> Betting.raise_to(player.user_id, amount)
     |> add_log("#{player.username} raised to #{amount}.")
   end
@@ -1011,14 +1011,14 @@ defmodule MicuPoker.Poker.TableServer do
     total = player.bet + player.stack
 
     state
-    |> take_chips(player.user_id, player.stack)
+    |> HandEngine.take_chips(player.user_id, player.stack)
     |> Betting.all_in(player.user_id, total)
     |> add_log("#{player.username} moved all-in for #{total}.")
     |> mark_acted(player.user_id)
   end
 
   defp settle_or_advance(state) do
-    remaining = active_players(state)
+    remaining = HandEngine.active_players(state)
 
     cond do
       # Everyone else folded; the pot is uncontested.
@@ -1032,7 +1032,7 @@ defmodule MicuPoker.Poker.TableServer do
       # The round closed with at most one player holding chips behind, so no
       # further betting is possible. Run the board out instead of asking that
       # player to check down every remaining street on their own.
-      Enum.count(remaining, &can_still_bet?/1) <= 1 ->
+      Enum.count(remaining, &HandEngine.can_still_bet?/1) <= 1 ->
         state
         |> return_uncalled_bet()
         |> reveal_remaining_board()
@@ -1048,12 +1048,10 @@ defmodule MicuPoker.Poker.TableServer do
     end
   end
 
-  defp can_still_bet?(player), do: not player.all_in and player.stack > 0
-
   defp award_uncontested(state) do
     state = return_uncalled_bet(state)
 
-    case active_players(state) do
+    case HandEngine.active_players(state) do
       [winner] -> award_without_showdown(state, winner)
       _no_single_winner -> state
     end
@@ -1081,122 +1079,45 @@ defmodule MicuPoker.Poker.TableServer do
     |> start_street_turn()
   end
 
-  # Chips nobody matched belong to the player who put them in, whether the hand
-  # ends by folds or at showdown. Returning them before settlement keeps the pot
-  # honest, keeps the ledger zero-sum, and removes the possibility of a side pot
-  # whose only eligible player has folded, which would strand chips.
   defp return_uncalled_bet(state) do
-    contributions =
-      state.players
-      |> Enum.map(&{&1, contribution_of(&1)})
-      |> Enum.filter(fn {_player, total} -> total > 0 end)
-      |> Enum.sort_by(fn {_player, total} -> total end, :desc)
-
-    case contributions do
-      [{player, top}, {_runner_up, second} | _rest] when top > second ->
-        refund(state, player, top - second)
-
-      [{player, top}] when top > 0 ->
-        refund(state, player, top)
-
-      _nothing_to_return ->
+    case HandEngine.return_uncalled_bet(state) do
+      {state, nil} ->
         state
+
+      {state, {player, amount}} ->
+        add_log(state, "#{player.username} takes back #{amount} uncalled.")
     end
   end
 
-  defp refund(state, player, amount) when amount > 0 do
-    state
-    |> update_player(player.user_id, fn current ->
-      %{
-        current
-        | stack: current.stack + amount,
-          bet: max(current.bet - amount, 0),
-          contribution_total: max(contribution_of(current) - amount, 0),
-          all_in: false
-      }
-    end)
-    |> Map.update!(:pot, &max(&1 - amount, 0))
-    |> add_log("#{player.username} takes back #{amount} uncalled.")
-  end
-
-  defp refund(state, _player, _amount), do: state
-
-  defp contribution_of(player), do: Map.get(player, :contribution_total, 0)
-
   defp showdown(state) do
-    board = state.board
-    pot_total = state.pot
-    original_players = state.players
-    settlement = Pot.settle_showdown(state.players, board)
+    {settled, awards} = HandEngine.settle_showdown(state)
 
     summary =
-      settlement.awards
-      |> Enum.map(fn award ->
-        "#{award.username} wins #{award.amount} with #{MicuPoker.Poker.HandSummary.human_rank(award.eval.name)}"
-      end)
-      |> Enum.join(", ")
-
-    last_winners =
-      settlement.awards
-      |> Enum.group_by(& &1.user_id)
-      |> Map.new(fn {uid, entries} ->
-        total = Enum.sum(Enum.map(entries, & &1.amount))
-        first = hd(entries)
-        {uid, %{amount: total, hand: MicuPoker.Poker.HandSummary.human_rank(first.eval.name)}}
+      Enum.map_join(awards, ", ", fn award ->
+        "#{award.username} wins #{award.amount} with #{HandSummary.human_rank(award.eval.name)}"
       end)
 
-    state =
-      %{
-        state
-        | players: settlement.players,
-          stage: :showdown,
-          last_winners: last_winners,
-          pot: 0,
-          current_bet: 0,
-          turn_seat: nil,
-          action_deadline: nil
-      }
-      |> add_log("Showdown: #{summary}.")
-      |> persist_finished_hand(settlement.awards, original_players, board, pot_total, "showdown")
-      |> schedule_next_hand()
-
-    state
+    finish_hand(settled, state, awards, "Showdown: #{summary}.", "showdown")
   end
 
   defp award_without_showdown(state, winner) do
-    original_players = state.players
+    {settled, awards} = HandEngine.settle_uncontested(state, winner)
 
-    state =
-      state
-      |> update_player(winner.user_id, &%{&1 | stack: &1.stack + state.pot, bet: 0})
-      |> reset_player_bets()
-      |> reset_contributions()
-      |> Map.merge(%{
-        stage: :complete,
-        last_winners: %{winner.user_id => %{amount: state.pot, hand: "Uncontested"}},
-        pot: 0,
-        current_bet: 0,
-        turn_seat: nil,
-        action_deadline: nil
-      })
-      |> add_log("#{winner.username} wins the pot uncontested.")
-      |> persist_finished_hand(
-        [
-          %{
-            user_id: winner.user_id,
-            username: winner.username,
-            amount: state.pot,
-            eval: %{name: :uncontested, score: [0]}
-          }
-        ],
-        original_players,
-        state.board,
-        state.pot,
-        "uncontested"
-      )
-      |> schedule_next_hand()
+    finish_hand(
+      settled,
+      state,
+      awards,
+      "#{winner.username} wins the pot uncontested.",
+      "uncontested"
+    )
+  end
 
-    state
+  # The history records the players and the pot as they were before settlement.
+  defp finish_hand(settled, played, awards, message, reason) do
+    settled
+    |> add_log(message)
+    |> persist_finished_hand(awards, played.players, played.board, played.pot, reason)
+    |> schedule_next_hand()
   end
 
   defp maybe_start_hand(%{paused: true} = state) do
@@ -1211,11 +1132,14 @@ defmodule MicuPoker.Poker.TableServer do
 
   defp maybe_start_hand(%{stage: stage} = state) when stage in [:waiting, :complete, :showdown] do
     state = %{state | players: Enum.reject(state.players, &Map.get(&1, :leaving, false))}
-    playable = Enum.filter(state.players, &dealt_in?/1)
+    playable = Enum.filter(state.players, &HandEngine.dealt_in?/1)
     human_playable? = Enum.any?(playable, &(not Map.get(&1, :is_bot, false)))
 
     if length(playable) >= 2 and human_playable? do
-      start_hand(%{state | players: playable ++ Enum.reject(state.players, &dealt_in?/1)})
+      start_hand(%{
+        state
+        | players: playable ++ Enum.reject(state.players, &HandEngine.dealt_in?/1)
+      })
     else
       %{state | stage: :waiting, turn_seat: nil, action_deadline: nil}
     end
@@ -1260,89 +1184,15 @@ defmodule MicuPoker.Poker.TableServer do
       |> cancel_next_hand()
       |> maybe_advance_blind_level()
 
-    players =
-      state.players
-      |> Enum.filter(&dealt_in?/1)
-      |> Enum.sort_by(& &1.seat_number)
-
-    out_players =
-      state.players
-      |> Enum.reject(&dealt_in?/1)
-      |> Enum.sort_by(& &1.seat_number)
-
-    deck = Deck.shuffle()
-    {hole_cards, deck} = Deck.deal(deck, length(players) * 2)
-
-    players =
-      players
-      |> Enum.with_index()
-      |> Enum.map(fn {player, index} ->
-        cards = [Enum.at(hole_cards, index * 2), Enum.at(hole_cards, index * 2 + 1)]
-
-        %{
-          player
-          | cards: cards,
-            folded: false,
-            all_in: false,
-            bet: 0,
-            contribution_total: 0,
-            connected: true,
-            disconnect_deadline: nil,
-            leaving: false,
-            in_hand: true,
-            revealed_cards: false,
-            time_bank_used: false,
-            reaction: nil
-        }
-      end)
-
-    # The button advances by seat, not by position in this hand's player list.
-    # Indexing into a list that is re-filtered every hand made the button jump
-    # backwards whenever somebody joined or busted out.
-    dealer = next_seated_after(players, state.dealer_seat)
-    dealer_index = Enum.find_index(players, &(&1.seat_number == dealer.seat_number))
-    heads_up = length(players) == 2
-    small_index = if heads_up, do: dealer_index, else: rem(dealer_index + 1, length(players))
-    big_index = rem(small_index + 1, length(players))
-    small = Enum.at(players, small_index)
-    big = Enum.at(players, big_index)
     {:ok, hand} = Rooms.create_hand(state.room_id, state.hand_number + 1)
-
-    state =
-      %{
-        state
-        | players:
-            players ++
-              Enum.map(
-                out_players,
-                &%{&1 | cards: [], bet: 0, contribution_total: 0, in_hand: false}
-              ),
-          deck: deck,
-          board: [],
-          pot: 0,
-          stage: :preflop,
-          last_winners: %{},
-          hand_number: state.hand_number + 1,
-          hand: hand,
-          dealer_seat: dealer.seat_number,
-          small_blind_seat: small.seat_number,
-          big_blind_seat: big.seat_number,
-          current_bet: state.room.big_blind,
-          min_raise: state.room.big_blind,
-          acted: MapSet.new(),
-          raise_closed: MapSet.new(),
-          log: Enum.take(state.log, 60)
-      }
-      |> collect_antes(players)
-      |> take_chips(small.user_id, state.room.small_blind)
-      |> take_chips(big.user_id, state.room.big_blind)
-      |> add_log(hand_start_log_line(state))
+    line = hand_start_log_line(state)
+    state = state |> HandEngine.start(hand, Deck.shuffle()) |> add_log(line)
 
     # Preflop action opens to the left of the big blind. Heads-up that wraps
     # back to the button, who is also the small blind. When a short stack goes
     # all-in posting a blind, skip all-in seats or run out the board if no
     # player owes a decision.
-    if preflop_all_in_runout?(state) do
+    if HandEngine.all_in_runout?(state) do
       state
       |> return_uncalled_bet()
       |> reveal_remaining_board()
@@ -1350,20 +1200,8 @@ defmodule MicuPoker.Poker.TableServer do
       |> sync_room_status()
     else
       state
-      |> advance_turn(big.seat_number)
+      |> advance_turn(state.big_blind_seat)
       |> sync_room_status()
-    end
-  end
-
-  defp preflop_all_in_runout?(state) do
-    remaining = active_players(state)
-    can_bet = Enum.filter(remaining, &can_still_bet?/1)
-    max_bet = remaining |> Enum.map(& &1.bet) |> Enum.max(fn -> 0 end)
-
-    case can_bet do
-      [] -> true
-      [sole_bettor] -> sole_bettor.bet >= max_bet
-      _multiple -> false
     end
   end
 
@@ -1374,33 +1212,6 @@ defmodule MicuPoker.Poker.TableServer do
       "Hand #{state.hand_number + 1} started. Blinds #{state.room.small_blind}/#{state.room.big_blind}"
 
     if ante > 0, do: "#{base} (ante #{ante}).", else: "#{base}."
-  end
-
-  defp collect_antes(state, dealt_players) do
-    ante = Map.get(state, :ante, 0)
-
-    if ante > 0 do
-      Enum.reduce(dealt_players, state, fn player, acc ->
-        take_ante_chips(acc, player.user_id, ante)
-      end)
-    else
-      state
-    end
-  end
-
-  defp take_ante_chips(state, user_id, amount) do
-    player = Enum.find(state.players, &(&1.user_id == user_id))
-    taken = min(player.stack, amount)
-
-    update_player(state, user_id, fn p ->
-      %{
-        p
-        | stack: p.stack - taken,
-          contribution_total: Map.get(p, :contribution_total, 0) + taken,
-          all_in: p.stack - taken == 0
-      }
-    end)
-    |> Map.update!(:pot, &(&1 + taken))
   end
 
   defp maybe_advance_blind_level(state) do
@@ -1472,13 +1283,6 @@ defmodule MicuPoker.Poker.TableServer do
     after_seat ++ at_or_before
   end
 
-  defp next_seated_after(players, seat) do
-    case players_after_seat(players, seat) do
-      [next | _rest] -> next
-      [] -> hd(players)
-    end
-  end
-
   defp betting_round_complete?(state), do: Betting.round_complete?(state, state.players)
 
   defp reveal_remaining_board(state) do
@@ -1526,22 +1330,6 @@ defmodule MicuPoker.Poker.TableServer do
 
   defp action_record_amount(_state, _player, _action, _amount), do: 0
 
-  defp take_chips(state, user_id, amount) do
-    player = Enum.find(state.players, &(&1.user_id == user_id))
-    taken = min(player.stack, amount)
-
-    update_player(state, user_id, fn player ->
-      %{
-        player
-        | stack: player.stack - taken,
-          bet: player.bet + taken,
-          contribution_total: Map.get(player, :contribution_total, 0) + taken,
-          all_in: player.stack - taken == 0
-      }
-    end)
-    |> Map.update!(:pot, &(&1 + taken))
-  end
-
   defp update_player(state, user_id, fun) do
     %{
       state
@@ -1554,10 +1342,6 @@ defmodule MicuPoker.Poker.TableServer do
 
   defp reset_player_bets(state) do
     %{state | players: Enum.map(state.players, &%{&1 | bet: 0})}
-  end
-
-  defp reset_contributions(state) do
-    %{state | players: Enum.map(state.players, &Map.put(&1, :contribution_total, 0))}
   end
 
   defp mark_acted(state, user_id), do: Betting.mark_acted(state, user_id)
@@ -1594,11 +1378,6 @@ defmodule MicuPoker.Poker.TableServer do
 
   # Who the next hand is dealt to. A player who is disconnected, out of chips or
   # sitting out keeps their seat but is skipped.
-  defp dealt_in?(player) do
-    player.connected and player.stack > 0 and not Map.get(player, :sitting_out, false)
-  end
-
-  defp active_players(state), do: Enum.filter(state.players, &(&1.in_hand && !&1.folded))
   defp current_player(state), do: Enum.find(state.players, &(&1.seat_number == state.turn_seat))
 
   defp seated_player(state, user_id) do
@@ -1636,7 +1415,7 @@ defmodule MicuPoker.Poker.TableServer do
                 %{
                   username: award.username,
                   amount: award.amount,
-                  hand: MicuPoker.Poker.HandSummary.human_rank(award.eval.name)
+                  hand: HandSummary.human_rank(award.eval.name)
                 }
               end)
           },
@@ -1988,7 +1767,7 @@ defmodule MicuPoker.Poker.TableServer do
     end
   end
 
-  defp chips_in_pot?(player), do: contribution_of(player) > 0
+  defp chips_in_pot?(player), do: Map.get(player, :contribution_total, 0) > 0
 
   defp normalize_action(action) when is_atom(action), do: action
 
